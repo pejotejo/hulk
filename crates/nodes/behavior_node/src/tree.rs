@@ -19,7 +19,7 @@ use crate::{
         intercept, kick, kick_alternatives_subtree, kick_subtree, kickoff_kick, quick_kick_subtree,
         set_kick_target_beyond_ball,
         strategy::{begin_ball_action_cycle, is_quick_kick_selected, select_ball_action},
-        use_kick,
+        use_strong_kick,
     },
     negation,
     node::Blackboard,
@@ -239,6 +239,6 @@ fn remote_kick_subtree(button: Button, strong: bool) -> Node<Blackboard> {
         subtree!(look_at_ball_subtree),
         action!(kick),
         action!(set_kick_target_beyond_ball),
-        action!(use_kick, strong),
+        action!(use_strong_kick, strong),
     )
 }

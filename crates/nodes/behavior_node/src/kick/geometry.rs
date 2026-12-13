@@ -7,19 +7,13 @@ use types::{
 };
 
 pub fn goal_mouth(field: &FieldDimensions, half: Half) -> LineSegment<Field> {
-    let x = match half {
-        Half::Own => -field.length / 2.0,
-        Half::Opponent => field.length / 2.0,
-    };
+    let x = half.sign() * field.length / 2.0;
     LineSegment(
         point![x, -field.goal_inner_width / 2.0],
         point![x, field.goal_inner_width / 2.0],
     )
 }
 
-/// Geometrically open opponent-goal segments for the ball center, in field coordinates.
-/// `clearance` is an additional nonnegative physical margin in meters, not a risk score.
-/// Boundaries may be tangent to inflated obstacles; execution must choose an interior target.
 pub fn goal_openings(
     ball: Point2<Field>,
     ground_to_field: Isometry2<Ground, Field>,
@@ -45,7 +39,6 @@ pub fn goal_openings(
         })
         .chain([Side::Left, Side::Right].map(|side| {
             Circle::new(
-                // Match the obstacle filter's placement behind the goal line.
                 field.goal_post(Half::Opponent, side)
                     + vector![post_radius - field.line_width / 2.0, 0.0],
                 post_radius + margin,

@@ -248,9 +248,9 @@ pub fn kick_strength_subtree() -> Node<Blackboard> {
         sequence!(
             condition!(is_target_in_strong_kick_range),
             condition!(allow_strong_kicks),
-            action!(use_strong_kick)
+            action!(use_strong_kick, true)
         ),
-        action!(disable_strong_kick)
+        action!(use_strong_kick, false)
     )
 }
 
@@ -314,7 +314,7 @@ pub fn use_last_kick_settings(blackboard: &mut Blackboard) -> Status {
     Status::Failure
 }
 
-pub fn use_kick(blackboard: &mut Blackboard, strong: bool) -> Status {
+pub fn use_strong_kick(blackboard: &mut Blackboard, strong: bool) -> Status {
     if let Some(BodyMotion::Kick {
         strong: motion_strong,
         ..
@@ -325,14 +325,6 @@ pub fn use_kick(blackboard: &mut Blackboard, strong: bool) -> Status {
         return Status::Success;
     }
     Status::Failure
-}
-
-pub fn use_strong_kick(blackboard: &mut Blackboard) -> Status {
-    use_kick(blackboard, true)
-}
-
-pub fn disable_strong_kick(blackboard: &mut Blackboard) -> Status {
-    use_kick(blackboard, false)
 }
 
 pub fn intercept(blackboard: &mut Blackboard) -> Status {
