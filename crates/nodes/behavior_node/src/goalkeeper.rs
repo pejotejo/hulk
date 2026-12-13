@@ -4,21 +4,7 @@ use linear_algebra::{Orientation2, Pose2, Vector2, point};
 use types::{behavior_tree::Status, motion_command::OrientationMode, motion_type::MotionType};
 
 use crate::{
-    action,
-    behavior_tree::Node,
-    condition,
-    conditions::{hulks_is_kicking_team, is_closest_to_ball},
-    head::look_at_ball_subtree,
-    kick::{apply_kick_target, disable_strong_kick, intercept, kick, kick_alternatives_subtree},
-    negation,
-    node::Blackboard,
-    selection, sequence,
-    substates::{is_in_sub_state, is_sub_state},
-    subtree,
-    switch_motion_type::switch_motion_type,
-    tree::striker_subtree,
-    voronoi::calculate_voronoi_grid,
-    walk::{walk_alternatives_subtree, walk_to, walk_to_block_position},
+    action, behavior_tree::Node, condition, conditions::{hulks_is_kicking_team, is_closest_to_ball}, head::look_at_ball_subtree, kick::{apply_kick_target, intercept, kick, kick_alternatives_subtree, use_strong_kick}, negation, node::Blackboard, selection, sequence, substates::{is_in_sub_state, is_sub_state}, subtree, switch_motion_type::switch_motion_type, tree::striker_subtree, voronoi::calculate_voronoi_grid, walk::{walk_alternatives_subtree, walk_to, walk_to_block_position},
 };
 
 pub fn goalkeeper_subtree() -> Node<Blackboard> {
@@ -36,7 +22,7 @@ pub fn goalkeeper_subtree() -> Node<Blackboard> {
                     sequence!(
                         action!(kick),
                         action!(select_goalkeeper_kick_away_target),
-                        action!(disable_strong_kick),
+                        action!(use_strong_kick, false),
                     ),
                     subtree!(kick_alternatives_subtree),
                 )
@@ -48,7 +34,7 @@ pub fn goalkeeper_subtree() -> Node<Blackboard> {
                     sequence!(
                         action!(kick),
                         action!(intercept),
-                        action!(disable_strong_kick),
+                        action!(use_strong_kick, false),
                     ),
                     subtree!(kick_alternatives_subtree),
                 )
