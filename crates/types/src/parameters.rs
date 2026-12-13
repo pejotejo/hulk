@@ -340,7 +340,7 @@ pub struct KickingParameters {
     pub kick_activation_distance: f32,
     /// Total width of the handoff hysteresis band, in metres.
     pub kick_activation_hysteresis: f32,
-    /// Minimum ball-to-target distance for a strong striker kick, in metres.
+    /// Minimum distance in metres. Goal shots must strictly exceed it from the goal mouth.
     pub strong_kick_min_target_distance: f32,
     /// Distance behind the ball for walking and set-play alignment, in metres.
     pub approach_ball_standoff: f32,
@@ -365,15 +365,28 @@ impl Default for KickingParameters {
     }
 }
 
+/// Distances in metres and angles in radians. A zero range disables shot selection.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, ros_z::Message)]
 pub struct KickStrategyParameters {
+    #[serde(deserialize_with = "nonnegative")]
     pub maximum_shot_distance: f32,
+    #[serde(deserialize_with = "nonnegative")]
     pub obstacle_clearance: f32,
+    #[serde(deserialize_with = "nonnegative")]
     pub minimum_shot_angle: f32,
+    #[serde(deserialize_with = "nonnegative")]
     pub shot_angle_hysteresis: f32,
-    pub pressure_distance: f32,
-    pub clear_goal_distance: f32,
-    pub clear_distance_hysteresis: f32,
+}
+
+fn nonnegative<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<f32, D::Error> {
+    let value = f32::deserialize(deserializer)?;
+    if value.is_finite() && value >= 0.0 {
+        Ok(value)
+    } else {
+        Err(serde::de::Error::custom(
+            "expected a finite nonnegative value",
+        ))
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, ros_z::Message)]

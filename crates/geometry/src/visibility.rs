@@ -48,7 +48,6 @@ pub fn visible_segments<Frame: Copy>(
     };
     let mut openings: Vec<LineSegment<Frame>> = Vec::new();
     // Visibility is constant between analytic boundaries, so one midpoint suffices.
-    // ponytail: O(n²) for small obstacle sets; use a sweep if profiling warrants it.
     for pair in boundaries.windows(2) {
         if !is_clear(point_at((pair[0] + pair[1]) / 2.0)) {
             continue;

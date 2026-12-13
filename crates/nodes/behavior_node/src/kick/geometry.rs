@@ -6,6 +6,8 @@ use types::{
     obstacles::{Obstacle, ObstacleKind},
 };
 
+use crate::node::Blackboard;
+
 pub fn goal_mouth(field: &FieldDimensions, half: Half) -> LineSegment<Field> {
     let x = half.sign() * field.length / 2.0;
     LineSegment(
@@ -14,7 +16,38 @@ pub fn goal_mouth(field: &FieldDimensions, half: Half) -> LineSegment<Field> {
     )
 }
 
-pub fn goal_openings(
+pub(super) fn reachable_openings(
+    board: &Blackboard,
+    ball: Point2<Field>,
+    region: LineSegment<Field>,
+) -> impl Iterator<Item = (LineSegment<Field>, f32)> {
+    let parameters = &board.parameters.kicking.strategy;
+    let range = parameters.maximum_shot_distance;
+    let dx = region.0.x() - ball.x();
+    let openings = match board.world_state.robot.ground_to_field {
+        Some(transform) if (0.0..range).contains(&dx) => goal_openings(
+            ball,
+            transform,
+            &board.world_state.obstacles,
+            &board.field_dimensions,
+            parameters.obstacle_clearance,
+        ),
+        _ => Vec::new(),
+    };
+    let reach = (range.powi(2) - dx.powi(2)).max(0.0).sqrt();
+    openings.into_iter().filter_map(move |visible| {
+        let lower = visible.0.y().max(region.0.y()).max(ball.y() - reach);
+        let upper = visible.1.y().min(region.1.y()).min(ball.y() + reach);
+        if lower >= upper {
+            return None;
+        }
+        let opening = LineSegment(point![visible.0.x(), lower], point![visible.1.x(), upper]);
+        let angle = LineSegment(ball, opening.0).angle(LineSegment(ball, opening.1));
+        (angle >= parameters.minimum_shot_angle).then_some((opening, angle))
+    })
+}
+
+fn goal_openings(
     ball: Point2<Field>,
     ground_to_field: Isometry2<Ground, Field>,
     obstacles: &[Obstacle],

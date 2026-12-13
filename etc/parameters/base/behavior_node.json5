@@ -61,14 +61,11 @@
   },
   kicking: {
     strategy: {
-      // Initial tuning; verify maximum range on the robot before execution integration.
+      // Verify range on the robot.
       maximum_shot_distance: 3.0,
       obstacle_clearance: 0.05,
       minimum_shot_angle: 0.02,
       shot_angle_hysteresis: 0.05,
-      pressure_distance: 0.8,
-      clear_goal_distance: 1.5,
-      clear_distance_hysteresis: 0.2,
     },
     soft: false,
     quick: true,

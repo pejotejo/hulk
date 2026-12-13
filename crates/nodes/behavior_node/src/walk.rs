@@ -20,10 +20,11 @@ use crate::{
     behavior_tree::Node,
     condition,
     conditions::has_more_than_unpenalized_players,
-    kick::{kick, select_fallback_kick_target, strategy::BallAction, use_last_kick_settings},
+    kick::{continue_kick, kick, strategy::BallAction},
+    negation,
     node::Blackboard,
     selection, sequence, subtree,
-    switch_motion_type::{is_last_motion_type, switch_motion_type},
+    switch_motion_type::{is_allowed_to_switch, is_last_motion_type, switch_motion_type},
 };
 
 pub fn plan(
@@ -149,7 +150,7 @@ pub fn walk_to_ball(blackboard: &mut Blackboard) -> Status {
         let field_to_ground = ground_to_field.inverse();
         let ball_in_ground = field_to_ground * ball.position;
         let target = match blackboard.ball_action {
-            Some(BallAction::Shoot { opening }) => opening.center(),
+            Some(BallAction::Shoot { opening, .. }) => opening.center(),
             _ => point!(blackboard.field_dimensions.length / 2.0, 0.0),
         };
         let goal_position = field_to_ground * target;
@@ -185,11 +186,9 @@ pub fn walk_alternatives_subtree() -> Node<Blackboard> {
     selection!(
         sequence!(
             condition!(is_last_motion_type, MotionType::Kick),
-            sequence!(
-                action!(kick),
-                action!(select_fallback_kick_target),
-                action!(use_last_kick_settings),
-            )
+            negation!(condition!(is_allowed_to_switch)),
+            action!(kick),
+            action!(continue_kick),
         ),
         action!(stand)
     )

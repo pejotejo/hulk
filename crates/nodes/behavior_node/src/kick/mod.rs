@@ -1,12 +1,12 @@
-pub mod geometry;
+mod geometry;
 pub mod strategy;
 
 #[cfg(test)]
 mod tests;
 
-use ::geometry::{Distance, line_segment::LineSegment};
+use ::geometry::Distance;
 use coordinate_systems::{Field, Ground};
-use linear_algebra::{Isometry2, Orientation2, Point2, Vector2, point, vector};
+use linear_algebra::{Isometry2, Orientation2, Point2, Vector2, vector};
 use types::{
     behavior_tree::Status,
     field_dimensions::Half,
@@ -19,52 +19,42 @@ use crate::{
     actions::stand,
     behavior_tree::Node,
     condition,
-    conditions::is_close_to_ball,
+    conditions::{
+        has_more_than_unpenalized_players, hulks_is_kicking_team, is_ball_interception_candidate,
+        is_kickoff,
+    },
+    negation,
     node::Blackboard,
     selection, sequence,
     substates::is_in_sub_state,
     subtree,
-    switch_motion_type::{is_last_motion_type, switch_motion_type},
+    switch_motion_type::{is_allowed_to_switch, is_last_motion_type, switch_motion_type},
     walk::walk_to_ball,
 };
 
 use self::{
-    geometry::{goal_mouth, goal_openings},
+    geometry::{goal_mouth, reachable_openings},
     strategy::{BallAction, QuickKickReason},
 };
 
 pub fn kick_subtree() -> Node<Blackboard> {
     switch_motion_type(
         MotionType::Kick,
-        sequence!(
-            action!(kick),
-            selection!(
-                action!(select_kick_target),
-                sequence!(
-                    condition!(is_close_to_ball),
-                    action!(select_fallback_kick_target),
-                    action!(use_quick_kick_fallback),
-                )
+        selection!(
+            sequence!(
+                condition!(is_kickoff),
+                negation!(condition!(is_in_sub_state)),
+                condition!(hulks_is_kicking_team),
+                condition!(has_more_than_unpenalized_players, 2),
+                action!(kickoff_kick)
             ),
-            subtree!(kick_strength_subtree),
-        ),
-        subtree!(kick_alternatives_subtree),
-    )
-}
-
-pub fn quick_kick_subtree() -> Node<Blackboard> {
-    sequence!(
-        condition!(is_close_to_ball),
-        switch_motion_type(
-            MotionType::Kick,
             sequence!(
                 action!(kick),
-                action!(select_fallback_kick_target),
-                action!(use_quick_kick),
-                subtree!(kick_strength_subtree),
-            ),
-            subtree!(kick_alternatives_subtree),
-        )
+                action!(select_kick_target),
+                subtree!(kick_strength_subtree)
+            )
+        ),
+        subtree!(kick_alternatives_subtree),
     )
 }
 
@@ -110,89 +100,84 @@ pub fn kick(blackboard: &mut Blackboard) -> Status {
     }
 }
 
-pub fn select_kick_target(blackboard: &mut Blackboard) -> Status {
-    if blackboard.last_motion_type == Some(MotionType::Kick)
-        || is_in_sub_state(blackboard)
-        || blackboard.ball_action.is_none()
-    {
-        return select_fallback_kick_target(blackboard);
+fn select_kick_target(board: &mut Blackboard) -> Status {
+    if board.last_motion_type == Some(MotionType::Kick) {
+        return continue_kick(board);
     }
-    let Some(BallAction::Shoot { opening }) = blackboard.ball_action else {
+    let center = goal_mouth(&board.field_dimensions, Half::Opponent).center();
+    let Some(BallAction::Shoot { opening, urgent }) = board.ball_action else {
+        return if board.ball_action.is_some() {
+            quick_kick(board, center)
+        } else {
+            apply_kick_target(board, center)
+        };
+    };
+    let Some(ball) = execution_ball(board) else {
         return Status::Failure;
     };
-    let Some(ground_to_field) = blackboard.world_state.robot.ground_to_field else {
-        return Status::Failure;
-    };
-    let Some(BodyMotion::Kick { ball_position, .. }) = blackboard.body_motion else {
-        return Status::Failure;
-    };
-    let ball = ground_to_field * ball_position;
-    let parameters = &blackboard.parameters.kicking.strategy;
-    let range = parameters.maximum_shot_distance;
-    let dx = blackboard.field_dimensions.length / 2.0 - ball.x();
-    if !range.is_finite() || dx < 0.0 || dx >= range {
-        return Status::Failure;
-    }
-    let reachable_y = (range.powi(2) - dx.powi(2)).sqrt();
-    let target = goal_openings(
-        ball,
-        ground_to_field,
-        &blackboard.world_state.obstacles,
-        &blackboard.field_dimensions,
-        parameters.obstacle_clearance,
-    )
-    .into_iter()
-    .filter_map(|visible| {
-        let lower = opening.0.y().max(visible.0.y()).max(ball.y() - reachable_y);
-        let upper = opening.1.y().min(visible.1.y()).min(ball.y() + reachable_y);
-        if lower >= upper {
-            return None;
-        }
-        let refined = LineSegment(point![opening.0.x(), lower], point![opening.1.x(), upper]);
-        let angle = LineSegment(ball, refined.0).angle(LineSegment(ball, refined.1));
-        Some((refined.center(), angle))
-    })
-    .filter(|(_, angle)| *angle >= parameters.minimum_shot_angle)
-    .max_by(|(_, a), (_, b)| a.total_cmp(b));
-    match target {
-        Some((target, _)) => apply_kick_target(blackboard, target),
-        None => Status::Failure,
-    }
-}
-
-pub fn use_quick_kick_fallback(blackboard: &mut Blackboard) -> Status {
-    let status = use_quick_kick(blackboard);
-    if status == Status::Success && blackboard.last_motion_type != Some(MotionType::Kick) {
-        blackboard.ball_action = Some(BallAction::QuickKick {
+    let best = reachable_openings(board, ball, opening).max_by(|(_, a), (_, b)| a.total_cmp(b));
+    let Some((refined, _)) = best else {
+        board.ball_action = Some(BallAction::QuickKick {
             reason: QuickKickReason::NoUsablePlan,
         });
-    }
-    status
-}
-
-pub fn select_fallback_kick_target(blackboard: &mut Blackboard) -> Status {
-    let goal_position: Point2<Field> = point!(blackboard.field_dimensions.length / 2.0, 0.0);
-    let target = if blackboard.last_motion_type == Some(MotionType::Kick) {
-        blackboard.last_kick_target.unwrap_or(goal_position)
-    } else {
-        goal_position
+        return quick_kick(board, center);
     };
-
-    apply_kick_target(blackboard, target)
-}
-
-pub fn use_quick_kick(blackboard: &mut Blackboard) -> Status {
-    if blackboard.last_motion_type == Some(MotionType::Kick) {
-        return use_last_kick_settings(blackboard);
+    if urgent {
+        return quick_kick(board, refined.center());
     }
-    if let Some(BodyMotion::Kick { quick, .. }) = blackboard.body_motion.as_mut() {
-        *quick = true;
+    if is_ball_interception_candidate(board) && intercept(board) == Status::Success {
+        board.ball_action = Some(BallAction::Intercept);
+        board.last_kick_target = None;
         return Status::Success;
     }
-    Status::Failure
+    apply_kick_target(board, refined.center())
 }
 
-pub fn kickoff_kick(blackboard: &mut Blackboard) -> Status {
+fn quick_kick(board: &mut Blackboard, target: Point2<Field>) -> Status {
+    if let Some(BodyMotion::Kick { quick, .. }) = &mut board.body_motion {
+        *quick = true;
+    }
+    apply_kick_target(board, target)
+}
+
+fn execution_ball(board: &Blackboard) -> Option<Point2<Field>> {
+    let BodyMotion::Kick { ball_position, .. } = board.body_motion.as_ref()? else {
+        return None;
+    };
+    Some(board.world_state.robot.ground_to_field? * *ball_position)
+}
+
+pub(crate) fn continue_kick(board: &mut Blackboard) -> Status {
+    if board.last_ball_action == Some(BallAction::Intercept) {
+        if is_ball_interception_candidate(board) && intercept(board) == Status::Success {
+            return Status::Success;
+        }
+        if !is_allowed_to_switch(board) {
+            return Status::Success;
+        }
+        board.ball_action = None;
+        return Status::Failure;
+    }
+    let Some(target) = board.last_kick_target else {
+        return Status::Failure;
+    };
+    if let Some(BallAction::Shoot { opening, .. }) = board.last_ball_action
+        && is_allowed_to_switch(board)
+    {
+        let Some(ball) = execution_ball(board) else {
+            return Status::Failure;
+        };
+        if !reachable_openings(board, ball, opening)
+            .any(|(region, _)| region.0.y() < target.y() && target.y() < region.1.y())
+        {
+            board.ball_action = None;
+            return Status::Failure;
+        }
+    }
+    apply_kick_target(board, target)
+}
+
+fn kickoff_kick(blackboard: &mut Blackboard) -> Status {
     if kick(blackboard) == Status::Failure {
         return Status::Failure;
     }
@@ -241,59 +226,54 @@ pub fn apply_kick_target(
 
 pub fn kick_strength_subtree() -> Node<Blackboard> {
     selection!(
-        sequence!(
-            condition!(is_last_motion_type, MotionType::Kick),
-            action!(use_last_kick_settings)
-        ),
+        condition!(is_last_motion_type, MotionType::Kick),
         sequence!(
             condition!(is_target_in_strong_kick_range),
             condition!(allow_strong_kicks),
-            action!(use_strong_kick, true)
+            action!(use_strong_kick)
         ),
-        action!(use_strong_kick, false)
+        action!(disable_strong_kick)
     )
 }
 
 pub fn is_target_in_strong_kick_range(blackboard: &mut Blackboard) -> bool {
-    if let Some(target_position) = blackboard.kick_target
-        && let Some(BodyMotion::Kick { ball_position, .. }) = &blackboard.body_motion
-    {
-        if let Some(ground_to_field) = blackboard.world_state.robot.ground_to_field {
-            let field = &blackboard.field_dimensions;
-            let target = ground_to_field * target_position;
-            // Field/Ground roundoff must not turn a goal-line target into a field target.
-            let tolerance = 1e-5;
-            if target.x() >= field.length / 2.0 - tolerance
-                && target.y().abs() <= field.goal_inner_width / 2.0 + tolerance
-            {
-                return goal_mouth(field, Half::Opponent)
-                    .distance_to(ground_to_field * *ball_position)
-                    > blackboard
-                        .parameters
-                        .kicking
-                        .strong_kick_min_target_distance;
-            }
-        }
-        (target_position - *ball_position).norm()
-            >= blackboard
-                .parameters
-                .kicking
-                .strong_kick_min_target_distance
-    } else {
-        false
+    if blackboard.ball_action == Some(BallAction::Intercept) {
+        return false;
     }
+    let (Some(target), Some(BodyMotion::Kick { ball_position, .. })) =
+        (blackboard.kick_target, &blackboard.body_motion)
+    else {
+        return false;
+    };
+    let minimum = blackboard
+        .parameters
+        .kicking
+        .strong_kick_min_target_distance;
+    if let Some(transform) = blackboard.world_state.robot.ground_to_field {
+        let field = &blackboard.field_dimensions;
+        let field_target = transform * target;
+        let tolerance = 1e-5;
+        if field_target.x() >= field.length / 2.0 - tolerance
+            && field_target.y().abs() <= field.goal_inner_width / 2.0 + tolerance
+        {
+            return goal_mouth(field, Half::Opponent).distance_to(transform * *ball_position)
+                > minimum;
+        }
+    }
+    (target - *ball_position).norm() >= minimum
 }
 
 pub fn allow_strong_kicks(blackboard: &mut Blackboard) -> bool {
     blackboard.parameters.kicking.allow_strong_kicks
 }
 
-pub fn use_last_kick_settings(blackboard: &mut Blackboard) -> Status {
+fn use_last_kick_settings(blackboard: &mut Blackboard) {
     if let Some(MotionCommand::Kick {
         strong: last_strong,
         soft: last_soft,
         quick: last_quick,
         target_speed: last_target_speed,
+        kick_direction: last_direction,
         ..
     }) = blackboard.last_motion_command
         && let Some(BodyMotion::Kick {
@@ -301,6 +281,7 @@ pub fn use_last_kick_settings(blackboard: &mut Blackboard) -> Status {
             soft,
             quick,
             target_speed,
+            kick_direction,
             ..
         }) = blackboard.body_motion.as_mut()
     {
@@ -308,13 +289,11 @@ pub fn use_last_kick_settings(blackboard: &mut Blackboard) -> Status {
         *soft = last_soft;
         *quick = last_quick;
         *target_speed = last_target_speed;
-
-        return Status::Success;
+        *kick_direction = last_direction;
     }
-    Status::Failure
 }
 
-pub fn use_strong_kick(blackboard: &mut Blackboard, strong: bool) -> Status {
+pub fn use_kick(blackboard: &mut Blackboard, strong: bool) -> Status {
     if let Some(BodyMotion::Kick {
         strong: motion_strong,
         ..
@@ -325,6 +304,14 @@ pub fn use_strong_kick(blackboard: &mut Blackboard, strong: bool) -> Status {
         return Status::Success;
     }
     Status::Failure
+}
+
+pub fn use_strong_kick(blackboard: &mut Blackboard) -> Status {
+    use_kick(blackboard, true)
+}
+
+pub fn disable_strong_kick(blackboard: &mut Blackboard) -> Status {
+    use_kick(blackboard, false)
 }
 
 pub fn intercept(blackboard: &mut Blackboard) -> Status {
